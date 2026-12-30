@@ -1,0 +1,810 @@
+import { useEffect, useRef, useState } from 'react'
+import { useGame, TIME_CONTROLS } from './useGame'
+import { setMuted, unlockSounds } from './sounds'
+import Board from './components/Board'
+import PlayerCard from './components/PlayerCard'
+import Modal from './components/Modal'
+import Finisher from './components/Finisher'
+import SignUp from './components/auth/SignUp'
+import Login from './components/auth/Login'
+import { supabase } from './supabaseClient'
+async function compressImage(file) {
+  const image = await createImageBitmap(file)
+
+  const canvas = document.createElement('canvas')
+  const maxSize = 512
+
+  const scale = Math.min(
+    maxSize / image.width,
+    maxSize / image.height,
+    1
+  )
+
+  canvas.width = Math.round(image.width * scale)
+  canvas.height = Math.round(image.height * scale)
+
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      blob => {
+        if (!blob) {
+          reject(new Error('Image compression failed'))
+          return
+        }
+
+        resolve(new File([blob], 'avatar.jpg', {
+          type: 'image/jpeg',
+        }))
+      },
+      'image/jpeg',
+      0.8
+    )
+  })
+}
+export default function App() {
+  const game = useGame()
+  const { chess, history, turn, times, result, tc } = game
+
+  // Interface
+  const [view, setView] = useState(null)
+  const [popup, setPopup] = useState(null)
+  const [drawOffer, setDrawOffer] = useState(null)
+  const [finisher, setFinisher] = useState(false)
+  const [sound, setSound] = useState(true)
+  const [flipped, setFlipped] = useState(false)
+  const [playerColor, setPlayerColor] = useState('w')
+  const [autoFlip, setAutoFlip] = useState(false)
+
+  // Authentication
+  const [screen, setScreen] = useState('signup')
+  const [session, setSession] = useState(null)
+  const [authLoading, setAuthLoading] = useState(true)
+
+  // Profile
+  const [avatarUrl, setAvatarUrl] = useState(null)
+  const [editUsername, setEditUsername] = useState('')
+  const [editAvatar, setEditAvatar] = useState(null)
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [profileError, setProfileError] = useState('')
+
+  // Player statistics
+  const [games, setGames] = useState([])
+  const [loadingGames, setLoadingGames] = useState(false)
+
+  // References
+  const strip = useRef(null)
+  const gameSaved = useRef(false)
+
+  // Authentication listener
+  useEffect(() => {
+    let mounted = true
+
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (mounted) {
+        setSession(session)
+        setAuthLoading(false)
+      }
+    })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSession(session)
+      setAuthLoading(false)
+    })
+
+    return () => {
+      mounted = false
+      subscription.unsubscribe()
+    }
+  }, [])
+
+  // Board calculations
+  const live = view === null || view >= history.length
+  const ply = live ? history.length : view
+  const shownMove = history[ply - 1]
+
+  const fen = live
+    ? chess.fen()
+    : (shownMove?.after ?? history[0].before)
+
+  const bottomIsBlack = autoFlip
+    ? turn === 'b' && !result
+    : flipped
+
+  const bottom = bottomIsBlack ? 'b' : 'w'
+  const top = bottomIsBlack ? 'w' : 'b'
+
+  // Load player games
+  async function loadGames() {
+    if (!session) return
+
+    setLoadingGames(true)
+
+    const { data, error } = await supabase
+      .from('games')
+      .select('*')
+      .eq('user_id', session.user.id)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Could not load games:', error.message)
+    } else {
+      setGames(data || [])
+    }
+
+    setLoadingGames(false)
+  }
+
+  useEffect(() => {
+    if (session) {
+      loadGames()
+    } else {
+      setGames([])
+    }
+  }, [session])
+
+  // Game completion
+  useEffect(() => {
+    if (!result) return
+
+    setView(null)
+
+    if (result.mate) {
+      setFinisher(true)
+    } else {
+      setPopup('over')
+    }
+  }, [result])
+
+  // Save completed games
+  useEffect(() => {
+    if (!result || !session || gameSaved.current) return
+
+    async function saveGame() {
+      gameSaved.current = true
+
+      const outcome = !result.winner
+        ? 'draw'
+        : result.winner === playerColor
+          ? 'win'
+          : 'loss'
+
+      const { error } = await supabase
+        .from('games')
+        .insert({
+          user_id: session.user.id,
+          result: outcome,
+          reason: result.reason,
+          player_color: playerColor,
+          opponent_name: 'Guest',
+          time_control: tc.label,
+          pgn: chess.pgn(),
+          moves: history.map(move => move.san),
+        })
+
+      if (error) {
+        gameSaved.current = false
+        console.error('Could not save game:', error.message)
+      } else {
+        loadGames()
+      }
+    }
+
+    saveGame()
+  }, [result, session])
+
+  // Load profile picture
+  useEffect(() => {
+    let active = true
+
+    async function loadAvatar() {
+      const path = session?.user?.user_metadata?.avatar_path
+
+      if (!path) {
+        setAvatarUrl(null)
+        return
+      }
+
+      const { data, error } = await supabase
+        .storage
+        .from('Avatars')
+        .createSignedUrl(path, 3600)
+
+      if (active) {
+        setAvatarUrl(error ? null : data.signedUrl)
+      }
+    }
+
+    if (session) {
+      loadAvatar()
+    } else {
+      setAvatarUrl(null)
+    }
+
+    return () => {
+      active = false
+    }
+  }, [session])
+
+  // Automatically scroll move history
+  useEffect(() => {
+    strip.current?.scrollTo({
+      left: strip.current.scrollWidth,
+      top: strip.current.scrollHeight,
+    })
+  }, [history.length])
+
+  // Authentication loading
+  if (authLoading) {
+    return <main className="auth-page">Loading...</main>
+  }
+
+  // Authentication screens
+  if (!session) {
+    return screen === 'signup'
+      ? <SignUp onLogin={() => setScreen('login')} />
+      : <Login onSignUp={() => setScreen('signup')} />
+  }
+
+  // Save profile
+async function saveProfile() {
+  setSavingProfile(true)
+  setProfileError('')
+
+  try {
+    let avatarPath = session.user.user_metadata?.avatar_path
+
+   if (editAvatar) {
+  const compressedAvatar = await compressImage(editAvatar)
+
+  const newAvatarPath =
+    `${session.user.id}/avatar-${Date.now()}.jpg`
+
+  const { error: uploadError } = await supabase.storage
+    .from('Avatars')
+    .upload(newAvatarPath, compressedAvatar, {
+      contentType: 'image/jpeg',
+    })
+
+  if (uploadError) throw uploadError
+
+  avatarPath = newAvatarPath
+}
+
+    const { error } = await supabase.auth.updateUser({
+      data: {
+        username: editUsername.trim(),
+        avatar_path: avatarPath,
+      },
+    })
+
+    if (error) throw error
+
+    const { data: { session: updatedSession } } =
+      await supabase.auth.getSession()
+
+    setSession(updatedSession)
+    setPopup('account')
+    setEditAvatar(null)
+
+  } catch (err) {
+    console.error('Profile update failed:', err)
+    setProfileError(err.message)
+  } finally {
+    setSavingProfile(false)
+  }
+}
+  // Restart game
+  function restart(next) {
+    gameSaved.current = false
+
+    game.newGame(next)
+
+    setView(null)
+    setPopup(null)
+    setFinisher(false)
+  }
+
+  // Move navigation
+  const go = (n) => {
+    setView(n >= history.length ? null : Math.max(0, n))
+  }
+
+  // Player card
+  const card = (color, place) => {
+    const isYou = color === playerColor
+
+    const playerName = isYou
+      ? session.user.user_metadata?.username || 'Player'
+      : 'Guest'
+
+    return (
+      <PlayerCard
+        place={place}
+        name={playerName}
+        rating={isYou ? 'You' : 'Local player'}
+        avatarUrl={isYou ? avatarUrl : null}
+        color={color}
+        ms={times[color]}
+        history={history}
+        active={turn === color && !result}
+      />
+    )
+  }
+
+  // Calculate statistics
+  const totalGames = games.length
+
+  const wins = games.filter(g => g.result === 'win').length
+  const losses = games.filter(g => g.result === 'loss').length
+  const draws = games.filter(g => g.result === 'draw').length
+
+  const winRate = totalGames > 0
+    ? Math.round((wins / totalGames) * 100)
+    : 0
+
+  const metadata = session.user.user_metadata || {}
+
+  return (
+    <main onPointerDown={unlockSounds}>
+
+      {/* Chess gradients */}
+      <svg
+        width="0"
+        height="0"
+        style={{ position: 'absolute' }}
+        aria-hidden="true"
+      >
+        <linearGradient id="ivory" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fffdf6" />
+          <stop offset="0.55" stopColor="#f1e2c6" />
+          <stop offset="1" stopColor="#b9a079" />
+        </linearGradient>
+
+        <linearGradient id="ebony" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#8d8781" />
+          <stop offset="0.45" stopColor="#4a4542" />
+          <stop offset="1" stopColor="#1f1c1b" />
+        </linearGradient>
+      </svg>
+
+      {/* Header */}
+      <header>
+        <b>HUSTLE<span>CHESS</span></b>
+
+        <small>{tc.label}</small>
+
+        <button
+  className="account-button"
+  onClick={() => setPopup('account')}
+>
+  <span className="account-icon">♟</span>
+  <span>My Account</span>
+  <span className="account-arrow">↗</span>
+</button>
+      </header>
+
+      {/* Move history */}
+      <div className="moves" ref={strip}>
+        {history.length === 0 && (
+          <span className="hint">White to start</span>
+        )}
+
+        {history.map((m, i) => (
+          <span key={i}>
+            {i % 2 === 0 && <small>{i / 2 + 1}.</small>}
+
+            <button
+              className={i === ply - 1 ? 'on' : ''}
+              onClick={() => go(i + 1)}
+            >
+              {m.san}
+            </button>
+          </span>
+        ))}
+      </div>
+
+      {/* Opponent */}
+      {card(top, 'top')}
+
+      {/* Chessboard */}
+      <div className="arena">
+        <Board
+          chess={chess}
+          fen={fen}
+          shownMove={shownMove}
+          live={live}
+          over={!!result}
+          flipped={bottomIsBlack}
+          onMove={game.move}
+        />
+
+        {finisher && (
+          <Finisher
+            move={result.mate}
+            onDone={() => {
+              setFinisher(false)
+              setPopup('over')
+            }}
+          />
+        )}
+      </div>
+
+      {/* Player */}
+      {card(bottom, 'bottom')}
+
+      {/* Game controls */}
+      <nav>
+        <button onClick={() => setPopup('options')}>
+          <i>☰</i>Options
+        </button>
+
+        <button
+          onClick={() => setFlipped(!flipped)}
+          disabled={autoFlip}
+        >
+          <i>⇅</i>Flip
+        </button>
+
+        <button className="main" onClick={() => restart()}>
+          <i>★</i>New
+        </button>
+
+        <button
+          onClick={() => go(ply - 1)}
+          disabled={ply === 0}
+        >
+          <i>‹</i>Back
+        </button>
+
+        <button
+          onClick={() => go(ply + 1)}
+          disabled={live}
+        >
+          <i>›</i>Forward
+        </button>
+      </nav>
+
+   {/* ACCOUNT MODAL */}
+{popup === 'account' && (
+  <Modal
+    title="PLAYER PROFILE"
+    onClose={() => setPopup(null)}
+  >
+    <div className="player-profile">
+
+      <div className="profile-banner">
+        <span className="banner-label">HUSTLE CHESS</span>
+        <span className="banner-piece">♛</span>
+      </div>
+
+      <div className="profile-identity">
+        <div className="profile-avatar">
+          {avatarUrl ? (
+            <img src={avatarUrl} alt="Player avatar" />
+          ) : (
+            <span>♟</span>
+          )}
+        </div>
+
+        <h2>{metadata.username || 'Player'}</h2>
+        <p>{session.user.email}</p>
+
+        <span className="player-badge">
+          ♟ MEMBER
+        </span>
+      </div>
+
+      <div className="profile-info">
+        <div className="profile-info-card">
+          <small>AGE</small>
+          <strong>{metadata.age || 'Not set'}</strong>
+        </div>
+
+        <div className="profile-info-card">
+          <small>NATIONALITY</small>
+          <strong>{metadata.nationality || 'Not set'}</strong>
+        </div>
+      </div>
+
+      <div className="profile-section">
+        <h3>PLAYER STATISTICS</h3>
+
+        <div className="profile-stats">
+          <div>
+            <strong>{totalGames}</strong>
+            <small>Games</small>
+          </div>
+
+          <div>
+            <strong>{wins}</strong>
+            <small>Wins</small>
+          </div>
+
+          <div>
+            <strong>{losses}</strong>
+            <small>Losses</small>
+          </div>
+
+          <div>
+            <strong>{draws}</strong>
+            <small>Draws</small>
+          </div>
+        </div>
+
+        <div className="winrate">
+          <div>
+            <span>Win rate</span>
+            <strong>{winRate}%</strong>
+          </div>
+
+          <div className="winrate-track">
+            <div style={{ width: `${winRate}%` }} />
+          </div>
+        </div>
+      </div>
+
+      <div className="profile-section">
+        <h3>RECENT MATCHES</h3>
+
+        {loadingGames ? (
+          <p>Loading games...</p>
+        ) : games.length === 0 ? (
+          <p className="empty-history">
+            Your chess journey starts here.
+          </p>
+        ) : (
+          <div className="game-history">
+            {games.slice(0, 10).map(g => (
+              <div key={g.id} className="history-item">
+                <div>
+                  <strong>{g.opponent_name || 'Guest'}</strong>
+                  <small>
+                    {new Date(g.created_at).toLocaleDateString()}
+                  </small>
+                </div>
+
+                <span className={`result-badge ${g.result}`}>
+                  {g.result.toUpperCase()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <button
+  type="button"
+  className="edit-profile-button"
+  onClick={() => {
+    setEditUsername(metadata.username || '')
+    setEditAvatar(null)
+    setProfileError('')
+    setPopup('profile')
+  }}
+>
+  Edit Profile <span>↗</span>
+</button>
+
+    </div>
+  </Modal>
+)}
+{/* EDIT PROFILE MODAL */}
+{popup === 'profile' && (
+  <Modal
+    title="EDIT PROFILE"
+    onClose={() => setPopup('account')}
+  >
+    <div className="profile-editor">
+      <div className="editor-avatar">
+        {editAvatar ? (
+          <img
+            src={URL.createObjectURL(editAvatar)}
+            alt="New profile preview"
+          />
+        ) : avatarUrl ? (
+          <img src={avatarUrl} alt="Current profile" />
+        ) : (
+          <span>♟</span>
+        )}
+      </div>
+
+      <label htmlFor="profile-picture" className="upload-picture-button">
+        + Add Profile Picture
+      </label>
+
+      <input
+        id="profile-picture"
+        className="hidden-file-input"
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        onChange={e => setEditAvatar(e.target.files?.[0] || null)}
+      />
+
+      {editAvatar && (
+        <p className="selected-file">{editAvatar.name}</p>
+      )}
+
+      <div className="editor-field">
+        <label>Username</label>
+        <input
+          type="text"
+          value={editUsername}
+          onChange={e => setEditUsername(e.target.value)}
+          placeholder="Enter your username"
+        />
+      </div>
+
+      {profileError && (
+        <p className="auth-error">{profileError}</p>
+      )}
+
+      <div className="editor-actions">
+        <button
+          className="cancel-edit"
+          onClick={() => setPopup('account')}
+        >
+          Cancel
+        </button>
+
+        <button
+          className="save-edit"
+          disabled={savingProfile || !editUsername.trim()}
+          onClick={saveProfile}
+        >
+          {savingProfile ? 'Saving...' : 'Save Changes'}
+        </button>
+      </div>
+    </div>
+  </Modal>
+)}
+
+      {/* OPTIONS MODAL */}
+      {popup === 'options' && (
+        <Modal
+          title="Options"
+          onClose={() => setPopup(null)}
+        >
+          <label>Time (starts a new game)</label>
+
+          <div className="row">
+            {TIME_CONTROLS.map(t => (
+              <button
+                key={t.label}
+                className={t === tc ? 'on' : ''}
+                onClick={() => restart(t)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="row">
+            <button
+              onClick={() => {
+                setMuted(sound)
+                setSound(!sound)
+              }}
+            >
+              Sound: {sound ? 'on' : 'off'}
+            </button>
+
+            <button onClick={() => setAutoFlip(!autoFlip)}>
+              Auto flip: {autoFlip ? 'on' : 'off'}
+            </button>
+          </div>
+
+          <div className="row">
+            <button
+              disabled={!!result || !!drawOffer}
+              onClick={() => {
+                setDrawOffer(turn)
+                setPopup('draw-response')
+              }}
+            >
+              ½ Draw
+            </button>
+
+            <button
+              disabled={!!result}
+              onClick={() => setPopup('resign')}
+            >
+              ⚑ Resign
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* RESIGN MODAL */}
+      {popup === 'resign' && (
+        <Modal
+          title={`${turn === 'w' ? 'White' : 'Black'} resigns?`}
+          onClose={() => setPopup(null)}
+        >
+          <div className="row">
+            <button onClick={() => setPopup(null)}>
+              Cancel
+            </button>
+
+            <button
+              className="go"
+              onClick={() => {
+                setPopup(null)
+                game.resign()
+              }}
+            >
+              Yes
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* DRAW RESPONSE */}
+      {popup === 'draw-response' && drawOffer && (
+        <Modal
+          title={`${drawOffer === 'w' ? 'White' : 'Black'} offers a draw`}
+          subtitle="Does the opponent accept?"
+          onClose={() => {
+            setPopup(null)
+            setDrawOffer(null)
+          }}
+        >
+          <div className="row">
+            <button
+              onClick={() => {
+                setPopup(null)
+                setDrawOffer(null)
+              }}
+            >
+              Decline
+            </button>
+
+            <button
+              className="go"
+              onClick={() => {
+                setPopup(null)
+                setDrawOffer(null)
+                game.agreeDraw()
+              }}
+            >
+              Accept
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* GAME OVER */}
+      {popup === 'over' && result && (
+        <Modal
+          title={result.title}
+          subtitle={result.reason}
+          onClose={() => setPopup(null)}
+        >
+          <div className="row">
+            <button
+              className="go"
+              onClick={() => restart()}
+            >
+              New Game
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* FIXED SIGN OUT BUTTON */}
+      <button
+  className="signout-button"
+  onClick={async () => {
+    await supabase.auth.signOut()
+    setPopup(null)
+  }}
+>
+  Sign Out ↗
+</button>
+
+    </main>
+  )
+}

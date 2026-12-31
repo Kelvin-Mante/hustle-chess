@@ -967,3 +967,20 @@ button:disabled { opacity: 0.35; cursor: default; }
   transform: translate(2px, -2px);
   opacity: 1;
 }
+.profile-signout-button {
+  width: calc(100% - 36px);
+  margin: 0 18px 20px;
+  padding: 13px;
+  border: 1px solid #5a4530;
+  border-radius: 9px;
+  background: #191612;
+  color: #d4af37;
+  font-weight: 700;
+  cursor: pointer;
+  transition: .2s;
+}
+
+.profile-signout-button:hover {
+  background: #2a2118;
+  border-color: #d4af37;
+}

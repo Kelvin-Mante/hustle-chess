@@ -588,6 +588,16 @@ async function saveProfile() {
 >
   Edit Profile <span>↗</span>
 </button>
+<button
+  type="button"
+  className="profile-signout-button"
+  onClick={async () => {
+    await supabase.auth.signOut()
+    setPopup(null)
+  }}
+>
+  Sign Out ↗
+</button>
 
     </div>
   </Modal>
@@ -793,18 +803,6 @@ async function saveProfile() {
           </div>
         </Modal>
       )}
-
-      {/* FIXED SIGN OUT BUTTON */}
-      <button
-  className="signout-button"
-  onClick={async () => {
-    await supabase.auth.signOut()
-    setPopup(null)
-  }}
->
-  Sign Out ↗
-</button>
-
     </main>
   )
 }

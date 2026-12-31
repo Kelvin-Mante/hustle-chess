@@ -86,13 +86,15 @@ export default function App() {
   const { chess, history, turn, times, result, tc } = game
 
   // Interface
-  const [view, setView] = useState(null)
-  const [showPlayers, setShowPlayers] = useState(false)
+const [view, setView] = useState(null)
+const [showPlayers, setShowPlayers] = useState(false)
+console.log('Show Players:', showPlayers)
 const [playerSearch, setPlayerSearch] = useState('')
 const [playerResults, setPlayerResults] = useState([])
 const [searchingPlayers, setSearchingPlayers] = useState(false)
 const [selectedPlayer, setSelectedPlayer] = useState(null)
 const [sendingInvite, setSendingInvite] = useState(false)
+const [selectedTimeControl, setSelectedTimeControl] = useState(TIME_CONTROLS[0])
   const [popup, setPopup] = useState(null)
   const [drawOffer, setDrawOffer] = useState(null)
   const [finisher, setFinisher] = useState(false)
@@ -100,7 +102,7 @@ const [sendingInvite, setSendingInvite] = useState(false)
   const [flipped, setFlipped] = useState(false)
   const [playerColor, setPlayerColor] = useState('w')
   const [autoFlip, setAutoFlip] = useState(false)
-
+const [incomingInvite, setIncomingInvite] = useState(null)
   // Authentication
   const [screen, setScreen] = useState('signup')
   const [session, setSession] = useState(null)
@@ -125,6 +127,7 @@ const [editCountry, setEditCountry] = useState('')
   // References
   const strip = useRef(null)
   const gameSaved = useRef(false)
+  const searchId = useRef(0)
 
   // Authentication listener
   useEffect(() => {
@@ -172,10 +175,15 @@ const [editCountry, setEditCountry] = useState('')
 
   const { error } = await supabase
     .from('game_invites')
-    .insert({
-      sender_id: session.user.id,
-      receiver_id: selectedPlayer.id,
-    })
+  .insert({
+  sender_id: session.user.id,
+  receiver_id: selectedPlayer.id,
+  time_control: {
+    label: selectedTimeControl.label,
+    base: selectedTimeControl.base,
+    inc: selectedTimeControl.inc,
+  },
+})
 
   setSendingInvite(false)
 
@@ -187,14 +195,35 @@ const [editCountry, setEditCountry] = useState('')
 
   setPopup('invite-sent')
 }
+async function respondToInvite(response) {
+  if (!incomingInvite) return
+
+  const { data, error } = await supabase.rpc(
+    'respond_game_invite',
+    {
+      invite_id: incomingInvite.id,
+      response,
+    }
+  )
+
+  if (error) {
+    console.error('Could not respond to invitation:', error.message)
+    return
+  }
+
+  setIncomingInvite(null)
+
+  console.log('Invitation response:', data)
+}
 async function searchPlayers() {
   const query = playerSearch.trim()
 
-  if (!query) {
+  if (!query || !session) {
     setPlayerResults([])
     return
   }
 
+  const id = ++searchId.current
   setSearchingPlayers(true)
 
   const { data, error } = await supabase
@@ -203,6 +232,8 @@ async function searchPlayers() {
     .ilike('username', `%${query}%`)
     .neq('id', session.user.id)
     .limit(10)
+console.log('Player search results:', { data, error })
+  if (id !== searchId.current) return
 
   if (error) {
     console.error('Player search failed:', error.message)
@@ -213,6 +244,22 @@ async function searchPlayers() {
 
   setSearchingPlayers(false)
 }
+useEffect(() => {
+  const query = playerSearch.trim()
+
+  if (!query) {
+    searchId.current++
+    setPlayerResults([])
+    setSearchingPlayers(false)
+    return
+  }
+
+  const timer = setTimeout(() => {
+    searchPlayers()
+  }, 300)
+
+  return () => clearTimeout(timer)
+}, [playerSearch])
   // Load player games
   async function loadGames() {
     if (!session) return
@@ -241,6 +288,66 @@ async function searchPlayers() {
       setGames([])
     }
   }, [session])
+  // Listen for incoming challenges
+useEffect(() => {
+  if (!session) {
+    setIncomingInvite(null)
+    return
+  }
+
+  async function loadIncomingInvite() {
+    const { data, error } = await supabase
+      .from('game_invites')
+      .select('id, sender_id, time_control, created_at')
+      .eq('receiver_id', session.user.id)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(1)
+
+    if (error) {
+      console.error('Could not load invitations:', error.message)
+      return
+    }
+
+    if (!data?.length) {
+      setIncomingInvite(null)
+      return
+    }
+
+    const invite = data[0]
+
+    const { data: sender } = await supabase
+      .from('profiles')
+      .select('username, nationality, country_code')
+      .eq('id', invite.sender_id)
+      .single()
+
+    setIncomingInvite({
+      ...invite,
+      sender
+    })
+  }
+
+  loadIncomingInvite()
+
+  const channel = supabase
+    .channel('incoming-challenges')
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'game_invites',
+        filter: `receiver_id=eq.${session.user.id}`
+      },
+      loadIncomingInvite
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [session])
 
   // Game completion
   useEffect(() => {
@@ -373,7 +480,7 @@ async function saveProfile() {
     const { error } = await supabase.auth.updateUser({
     data: {
   username: editUsername.trim(),
-  age: Number(editAge),
+  age: editAge ? Number(editAge) : null,
   nationality: countryList.find(country => country.code === editCountry)?.name || '',
   countryCode: editCountry,
   avatar_path: avatarPath,
@@ -447,7 +554,7 @@ async function saveProfile() {
     : 0
 
   const metadata = session.user.user_metadata || {}
-```jsx
+
 if (showPlayers) {
   return (
     <main className="players-page">
@@ -489,10 +596,11 @@ if (showPlayers) {
               <small>{player.nationality || 'Nationality not set'}</small>
             </div>
 
-           <button
+          <button
   onClick={() => {
     setSelectedPlayer(player)
     setPopup('invite')
+    setShowPlayers(false)
   }}
 >
   Challenge
@@ -503,7 +611,7 @@ if (showPlayers) {
     </main>
   )
 }
-```
+
   return (
     <main onPointerDown={unlockSounds}>
 
@@ -775,9 +883,7 @@ if (showPlayers) {
   >
     <div className="profile-editor">
       <h3>Challenge sent!</h3>
-      <p>
-        Your invitation has been sent to {selectedPlayer?.username}.
-      </p>
+      <p>Your invitation has been sent to {selectedPlayer?.username}.</p>
 
       <button
         className="edit-profile-button"
@@ -789,13 +895,64 @@ if (showPlayers) {
   </Modal>
 )}
 
+{popup === 'move-error' && (
+  <Modal
+    title="MOVE FAILED"
+    onClose={() => setPopup(null)}
+  >
+    <p>That move couldn't be sent. Please try again.</p>
+    <button onClick={() => setPopup(null)}>Close</button>
+  </Modal>
+)}
+
 {popup === 'invite-error' && (
   <Modal
     title="INVITATION FAILED"
     onClose={() => setPopup(null)}
   >
-    <p>We couldn't send that invitation. Please try again.</p>
-    <button onClick={() => setPopup(null)}>Close</button>
+    <div className="invite-error-card">
+      <div className="invite-error-icon">!</div>
+
+      <h3>Something went wrong</h3>
+
+      <p>
+        We couldn't send your challenge.
+        Please check your connection and try again.
+      </p>
+
+      <button onClick={() => setPopup(null)}>
+        Got it
+      </button>
+    </div>
+  </Modal>
+)}
+{/* INCOMING CHALLENGE MODAL */}
+{incomingInvite && !popup && (
+  <Modal
+    title="INCOMING CHALLENGE"
+    onClose={() => respondToInvite('declined')}
+  >
+    <div className="profile-editor">
+      <h3>{incomingInvite.sender?.username || 'A player'} challenged you!</h3>
+
+      <p>
+        Game format: {incomingInvite.time_control?.label || '10 min'}
+      </p>
+
+      <button
+        className="edit-profile-button"
+        onClick={() => respondToInvite('accepted')}
+      >
+        Accept Challenge
+      </button>
+
+      <button
+        className="cancel-challenge-button"
+        onClick={() => respondToInvite('declined')}
+      >
+        Decline
+      </button>
+    </div>
   </Modal>
 )}
 {/* SEND CHALLENGE MODAL */}
@@ -807,9 +964,40 @@ if (showPlayers) {
     <div className="profile-editor">
       <h3>{selectedPlayer.username}</h3>
 
-      <p>
-        Send a chess challenge to this player?
-      </p>
+  <p>Choose your game format</p>
+
+  <div className="time-category">
+    <h4>⚡ Bullet</h4>
+    <button
+      className={selectedTimeControl === TIME_CONTROLS[0] ? 'time-option active' : 'time-option'}
+      onClick={() => setSelectedTimeControl(TIME_CONTROLS[0])}
+    >
+      1+0
+    </button>
+  </div>
+
+  <div className="time-category">
+    <h4>♟ Blitz</h4>
+    {[1, 2].map(index => (
+      <button
+        key={index}
+        className={selectedTimeControl === TIME_CONTROLS[index] ? 'time-option active' : 'time-option'}
+        onClick={() => setSelectedTimeControl(TIME_CONTROLS[index])}
+      >
+        {TIME_CONTROLS[index].label}
+      </button>
+    ))}
+  </div>
+
+  <div className="time-category">
+    <h4>🏆 Rapid</h4>
+    <button
+      className={selectedTimeControl === TIME_CONTROLS[3] ? 'time-option active' : 'time-option'}
+      onClick={() => setSelectedTimeControl(TIME_CONTROLS[3])}
+    >
+      10+0
+    </button>
+  </div>
 
       <button
         className="edit-profile-button"
@@ -820,6 +1008,7 @@ if (showPlayers) {
       </button>
 
       <button
+        className="cancel-challenge-button"
         onClick={() => setPopup(null)}
         disabled={sendingInvite}
       >

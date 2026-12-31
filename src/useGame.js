@@ -23,7 +23,7 @@ export function useGame() {
   const [result, setResult] = useState(null) // { title, reason, winner, mate }
   const clock = useRef(times)
   const since = useRef(null) // when the side to move started thinking
-
+const [selectedTimeControl, setSelectedTimeControl] = useState(TIME_CONTROLS[3])
   const turn = chess.turn()
   const running = history.length > 1 && !result
 

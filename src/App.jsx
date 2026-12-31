@@ -8,6 +8,13 @@ import Finisher from './components/Finisher'
 import SignUp from './components/auth/SignUp'
 import Login from './components/auth/Login'
 import { supabase } from './supabaseClient'
+import countries from 'i18n-iso-countries'
+import enLocale from 'i18n-iso-countries/langs/en.json'
+countries.registerLocale(enLocale)
+
+const countryList = Object.entries(countries.getNames('en'))
+  .map(([code, name]) => ({ code, name }))
+  .sort((a, b) => a.name.localeCompare(b.name))
 async function compressImage(file) {
   const image = await createImageBitmap(file)
 
@@ -45,10 +52,47 @@ async function compressImage(file) {
 }
 export default function App() {
   const game = useGame()
+  const handleMove = async (from, to, promotion) => {
+  if (!onlineGameId) {
+    return game.move(from, to, promotion)
+  }
+
+  setOnlineLoading(true)
+
+  try {
+    const { data, error } = await supabase.functions.invoke('make-move', {
+      body: {
+        gameId: onlineGameId,
+        from,
+        to,
+        promotion,
+      },
+    })
+
+    if (error) throw error
+
+    if (!data?.success) {
+      throw new Error(data?.error || 'Move rejected')
+    }
+
+    game.syncPosition(data.fen, data.moves)
+  } catch (error) {
+    console.error('Online move failed:', error)
+    setPopup('move-error')
+  } finally {
+    setOnlineLoading(false)
+  }
+}
   const { chess, history, turn, times, result, tc } = game
 
   // Interface
   const [view, setView] = useState(null)
+  const [showPlayers, setShowPlayers] = useState(false)
+const [playerSearch, setPlayerSearch] = useState('')
+const [playerResults, setPlayerResults] = useState([])
+const [searchingPlayers, setSearchingPlayers] = useState(false)
+const [selectedPlayer, setSelectedPlayer] = useState(null)
+const [sendingInvite, setSendingInvite] = useState(false)
   const [popup, setPopup] = useState(null)
   const [drawOffer, setDrawOffer] = useState(null)
   const [finisher, setFinisher] = useState(false)
@@ -61,10 +105,15 @@ export default function App() {
   const [screen, setScreen] = useState('signup')
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
-
+// Online multiplayer
+const [onlineGameId, setOnlineGameId] = useState(null)
+const [onlineColor, setOnlineColor] = useState(null)
+const [onlineLoading, setOnlineLoading] = useState(false)
   // Profile
   const [avatarUrl, setAvatarUrl] = useState(null)
   const [editUsername, setEditUsername] = useState('')
+  const [editAge, setEditAge] = useState('')
+const [editCountry, setEditCountry] = useState('')
   const [editAvatar, setEditAvatar] = useState(null)
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileError, setProfileError] = useState('')
@@ -116,7 +165,54 @@ export default function App() {
 
   const bottom = bottomIsBlack ? 'b' : 'w'
   const top = bottomIsBlack ? 'w' : 'b'
+  async function sendInvite() {
+  if (!selectedPlayer || !session) return
 
+  setSendingInvite(true)
+
+  const { error } = await supabase
+    .from('game_invites')
+    .insert({
+      sender_id: session.user.id,
+      receiver_id: selectedPlayer.id,
+    })
+
+  setSendingInvite(false)
+
+  if (error) {
+    console.error('Invitation failed:', error.message)
+    setPopup('invite-error')
+    return
+  }
+
+  setPopup('invite-sent')
+}
+async function searchPlayers() {
+  const query = playerSearch.trim()
+
+  if (!query) {
+    setPlayerResults([])
+    return
+  }
+
+  setSearchingPlayers(true)
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, username, avatar_path, nationality, country_code')
+    .ilike('username', `%${query}%`)
+    .neq('id', session.user.id)
+    .limit(10)
+
+  if (error) {
+    console.error('Player search failed:', error.message)
+    setPlayerResults([])
+  } else {
+    setPlayerResults(data || [])
+  }
+
+  setSearchingPlayers(false)
+}
   // Load player games
   async function loadGames() {
     if (!session) return
@@ -275,10 +371,13 @@ async function saveProfile() {
 }
 
     const { error } = await supabase.auth.updateUser({
-      data: {
-        username: editUsername.trim(),
-        avatar_path: avatarPath,
-      },
+    data: {
+  username: editUsername.trim(),
+  age: Number(editAge),
+  nationality: countryList.find(country => country.code === editCountry)?.name || '',
+  countryCode: editCountry,
+  avatar_path: avatarPath,
+},
     })
 
     if (error) throw error
@@ -331,6 +430,7 @@ async function saveProfile() {
         ms={times[color]}
         history={history}
         active={turn === color && !result}
+        countryCode={isYou ? metadata.countryCode : null}
       />
     )
   }
@@ -347,7 +447,63 @@ async function saveProfile() {
     : 0
 
   const metadata = session.user.user_metadata || {}
+```jsx
+if (showPlayers) {
+  return (
+    <main className="players-page">
+      <header>
+        <b>HUSTLE<span>CHESS</span></b>
 
+        <button onClick={() => setShowPlayers(false)}>
+          ← Back to Chess
+        </button>
+      </header>
+
+      <section className="players-panel">
+        <h2>Find Players</h2>
+        <p>Search the Hustle Chess community by username.</p>
+
+        <div className="player-search">
+          <input
+            value={playerSearch}
+            onChange={e => setPlayerSearch(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && searchPlayers()}
+            placeholder="Enter a username..."
+          />
+
+          <button onClick={searchPlayers}>
+            Search
+          </button>
+        </div>
+
+        {searchingPlayers && <p>Searching...</p>}
+
+        {!searchingPlayers && playerResults.length === 0 && playerSearch && (
+          <p>No players found yet.</p>
+        )}
+
+        {playerResults.map(player => (
+          <div className="player-result" key={player.id}>
+            <div>
+              <strong>{player.username}</strong>
+              <small>{player.nationality || 'Nationality not set'}</small>
+            </div>
+
+           <button
+  onClick={() => {
+    setSelectedPlayer(player)
+    setPopup('invite')
+  }}
+>
+  Challenge
+</button>
+          </div>
+        ))}
+      </section>
+    </main>
+  )
+}
+```
   return (
     <main onPointerDown={unlockSounds}>
 
@@ -376,7 +532,14 @@ async function saveProfile() {
         <b>HUSTLE<span>CHESS</span></b>
 
         <small>{tc.label}</small>
-
+<button
+  className="account-button"
+  onClick={() => setShowPlayers(true)}
+>
+  <span className="account-icon">♟</span>
+  <span>Find Players</span>
+  <span className="account-arrow">⌕</span>
+</button>
         <button
   className="account-button"
   onClick={() => setPopup('account')}
@@ -419,7 +582,7 @@ async function saveProfile() {
           live={live}
           over={!!result}
           flipped={bottomIsBlack}
-          onMove={game.move}
+          onMove={handleMove}
         />
 
         {finisher && (
@@ -580,8 +743,10 @@ async function saveProfile() {
   type="button"
   className="edit-profile-button"
   onClick={() => {
-    setEditUsername(metadata.username || '')
-    setEditAvatar(null)
+  setEditUsername(metadata.username || '')
+  setEditAge(metadata.age || '')
+  setEditCountry(metadata.countryCode || '')
+  setEditAvatar(null)
     setProfileError('')
     setPopup('profile')
   }}
@@ -599,6 +764,67 @@ async function saveProfile() {
   Sign Out ↗
 </button>
 
+    </div>
+  </Modal>
+)}
+{/* INVITATION FEEDBACK */}
+{popup === 'invite-sent' && (
+  <Modal
+    title="INVITATION SENT"
+    onClose={() => setPopup(null)}
+  >
+    <div className="profile-editor">
+      <h3>Challenge sent!</h3>
+      <p>
+        Your invitation has been sent to {selectedPlayer?.username}.
+      </p>
+
+      <button
+        className="edit-profile-button"
+        onClick={() => setPopup(null)}
+      >
+        Got it
+      </button>
+    </div>
+  </Modal>
+)}
+
+{popup === 'invite-error' && (
+  <Modal
+    title="INVITATION FAILED"
+    onClose={() => setPopup(null)}
+  >
+    <p>We couldn't send that invitation. Please try again.</p>
+    <button onClick={() => setPopup(null)}>Close</button>
+  </Modal>
+)}
+{/* SEND CHALLENGE MODAL */}
+{popup === 'invite' && selectedPlayer && (
+  <Modal
+    title="CHALLENGE PLAYER"
+    onClose={() => setPopup(null)}
+  >
+    <div className="profile-editor">
+      <h3>{selectedPlayer.username}</h3>
+
+      <p>
+        Send a chess challenge to this player?
+      </p>
+
+      <button
+        className="edit-profile-button"
+        onClick={sendInvite}
+        disabled={sendingInvite}
+      >
+        {sendingInvite ? 'Sending...' : 'Send Invitation'}
+      </button>
+
+      <button
+        onClick={() => setPopup(null)}
+        disabled={sendingInvite}
+      >
+        Cancel
+      </button>
     </div>
   </Modal>
 )}
@@ -647,6 +873,32 @@ async function saveProfile() {
           placeholder="Enter your username"
         />
       </div>
+      <div className="editor-field">
+  <label>Age</label>
+  <input
+    type="number"
+    min="1"
+    max="120"
+    value={editAge}
+    onChange={e => setEditAge(e.target.value)}
+    placeholder="Enter your age"
+  />
+</div>
+
+<div className="editor-field">
+  <label>Nationality</label>
+  <select
+    value={editCountry}
+    onChange={e => setEditCountry(e.target.value)}
+  >
+    <option value="">Select your country</option>
+    {countryList.map(country => (
+      <option key={country.code} value={country.code}>
+        {country.name}
+      </option>
+    ))}
+  </select>
+</div>
 
       {profileError && (
         <p className="auth-error">{profileError}</p>

@@ -1,10 +1,16 @@
 import { pieces } from '../theme'
 
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9 }
+function getFlag(code) {
+  if (!code || code.length !== 2) return ''
 
+  return [...code.toUpperCase()]
+    .map(char => String.fromCodePoint(127397 + char.charCodeAt(0)))
+    .join('')
+}
 export default function PlayerCard({
   name, rating, color, ms, active, history, place,
-  avatarUrl, onAvatarChange
+  avatarUrl, onAvatarChange, countryCode
 }) {
   const taken = history.filter((m) => m.captured && m.color === color).map((m) => m.captured)
   const lost = history.filter((m) => m.captured && m.color !== color).map((m) => m.captured)
@@ -36,7 +42,17 @@ export default function PlayerCard({
     />
   )}
 </label>
-      <div className="who">
+
+{countryCode && (
+  <img
+    className="player-country-flag"
+    src={`https://flagcdn.com/w40/${countryCode.toLowerCase()}.png`}
+    alt={countryCode}
+    title={countryCode}
+  />
+)}
+
+<div className="who">
         <div>
           <b>{name}</b> <span>({rating})</span>
         </div>

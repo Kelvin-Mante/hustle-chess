@@ -101,7 +101,37 @@ export function useGame() {
     else playSound('move')
     return made
   }
+function syncPosition(fen, moves = []) {
+  try {
+    chess.load(fen)
+    setHistory(moves)
+    since.current = null
 
+    if (chess.isCheckmate()) {
+      const lastMove = moves[moves.length - 1]
+      const winner = chess.turn() === 'w' ? 'b' : 'w'
+
+      setResult({
+        title: `${colorName(winner)} wins`,
+        reason: 'by checkmate',
+        winner,
+        mate: lastMove,
+      })
+    } else if (chess.isDraw() || chess.isStalemate()) {
+      setResult({
+        title: 'Draw',
+        reason: chess.isStalemate() ? 'by stalemate' : 'by the rules',
+      })
+    } else {
+      setResult(null)
+    }
+
+    return true
+  } catch (error) {
+    console.error('Unable to sync chess position:', error)
+    return false
+  }
+}
   function newGame(next = tc) {
     chess.reset()
     since.current = null
@@ -113,8 +143,8 @@ export function useGame() {
     playSound('start')
   }
 
-  return {
-    chess, history, turn, times, tc, result, move, newGame,
+ return {
+  chess, history, turn, times, tc, result, move, newGame, syncPosition,
     resign: () => finish({ title: `${colorName(turn === 'w' ? 'b' : 'w')} wins`, reason: 'by resignation', winner: turn === 'w' ? 'b' : 'w' }),
     agreeDraw: () => finish({ title: 'Draw', reason: 'by agreement' }),
   }

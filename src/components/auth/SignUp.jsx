@@ -89,7 +89,7 @@ async function handleSubmit(e) {
     email,
     password,
    options: {
-  emailRedirectTo: 'http://localhost:5173',
+  emailRedirectTo: 'https://hustlechess.netlify.app',
   data: {
     username: username.trim(),
   },

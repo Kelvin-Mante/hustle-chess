@@ -93,6 +93,9 @@ const [playerSearch, setPlayerSearch] = useState('')
 const [playerResults, setPlayerResults] = useState([])
 const [searchingPlayers, setSearchingPlayers] = useState(false)
 const [selectedPlayer, setSelectedPlayer] = useState(null)
+const [profilePlayer, setProfilePlayer] = useState(null)
+const [profileAvatarUrl, setProfileAvatarUrl] = useState(null)
+const [selectedPlayerAvatarUrl, setSelectedPlayerAvatarUrl] = useState(null)
 const [sendingInvite, setSendingInvite] = useState(false)
 const [selectedTimeControl, setSelectedTimeControl] = useState(TIME_CONTROLS[0])
   const [popup, setPopup] = useState(null)
@@ -101,9 +104,11 @@ const [selectedTimeControl, setSelectedTimeControl] = useState(TIME_CONTROLS[0])
   const [sound, setSound] = useState(true)
   const [flipped, setFlipped] = useState(false)
   const [playerColor, setPlayerColor] = useState('w')
+  const [preferredColor, setPreferredColor] = useState('random')
   const [autoFlip, setAutoFlip] = useState(false)
 const [incomingInvite, setIncomingInvite] = useState(null)
-  // Authentication
+const [inviteFeedback, setInviteFeedback] = useState(null)
+// Authentication
   const [screen, setScreen] = useState('signup')
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
@@ -175,15 +180,16 @@ const [editCountry, setEditCountry] = useState('')
 
   const { error } = await supabase
     .from('game_invites')
-  .insert({
-  sender_id: session.user.id,
-  receiver_id: selectedPlayer.id,
-  time_control: {
-    label: selectedTimeControl.label,
-    base: selectedTimeControl.base,
-    inc: selectedTimeControl.inc,
-  },
-})
+    .insert({
+      sender_id: session.user.id,
+      receiver_id: selectedPlayer.id,
+      preferred_color: preferredColor,
+      time_control: {
+        label: selectedTimeControl.label,
+        base: selectedTimeControl.base,
+        inc: selectedTimeControl.inc,
+      },
+    })
 
   setSendingInvite(false)
 
@@ -209,6 +215,33 @@ async function respondToInvite(response) {
   if (error) {
     console.error('Could not respond to invitation:', error.message)
     return
+  }
+
+  if (data.status === 'accepted') {
+    const { data: gameSession, error: gameError } = await supabase
+      .from('game_sessions')
+      .select('*')
+      .eq('id', data.game_id)
+      .single()
+
+    if (gameError) {
+      console.error('Could not load game:', gameError.message)
+      return
+    }
+
+  const receiverColor = data.sender_color === 'w' ? 'b' : 'w'
+
+setOnlineGameId(gameSession.id)
+setOnlineColor(receiverColor)
+setPlayerColor(receiverColor)
+
+    game.newGame(gameSession.time_control)
+    game.syncPosition(
+      gameSession.fen === 'start'
+        ? new Chess().fen()
+        : gameSession.fen,
+      gameSession.moves || []
+    )
   }
 
   setIncomingInvite(null)
@@ -348,7 +381,103 @@ useEffect(() => {
     supabase.removeChannel(channel)
   }
 }, [session])
+// Listen for responses to challenges we sent
+useEffect(() => {
+  if (!session) return
 
+  const channel = supabase
+    .channel('sent-challenge-responses')
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'game_invites',
+        filter: `sender_id=eq.${session.user.id}`,
+      },
+      async (payload) => {
+        const invite = payload.new
+
+        if (!['accepted', 'declined'].includes(invite.status)) return
+if (invite.status === 'accepted' && invite.game_id) {
+  const { data: gameSession, error: gameError } = await supabase
+    .from('game_sessions')
+    .select('*')
+    .eq('id', invite.game_id)
+    .single()
+
+  if (gameError) {
+    console.error('Could not load accepted game:', gameError.message)
+    return
+  }
+
+  const senderColor =
+    gameSession.white_player === session.user.id ? 'w' : 'b'
+
+  setOnlineGameId(gameSession.id)
+  setOnlineColor(senderColor)
+  setPlayerColor(senderColor)
+
+  game.newGame(gameSession.time_control)
+
+  game.syncPosition(
+    gameSession.fen === 'start'
+      ? new Chess().fen()
+      : gameSession.fen,
+    gameSession.moves || []
+  )
+}
+        const { data: player } = await supabase
+          .from('profiles')
+          .select('username')
+          .eq('id', invite.receiver_id)
+          .single()
+
+        setInviteFeedback({
+          status: invite.status,
+          username: player?.username || 'Your opponent',
+        })
+
+        setTimeout(() => setInviteFeedback(null), 5000)
+      }
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [session])
+// Synchronize online game moves
+useEffect(() => {
+  if (!onlineGameId || !session) return
+
+  const channel = supabase
+    .channel(`game-session-${onlineGameId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'game_sessions',
+        filter: `id=eq.${onlineGameId}`,
+      },
+      (payload) => {
+        const updatedGame = payload.new
+
+        game.syncPosition(
+          updatedGame.fen === 'start'
+            ? new Chess().fen()
+            : updatedGame.fen,
+          updatedGame.moves || []
+        )
+      }
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [onlineGameId, session])
   // Game completion
   useEffect(() => {
     if (!result) return
@@ -431,6 +560,33 @@ useEffect(() => {
       active = false
     }
   }, [session])
+
+  // Load the viewed player's avatar
+  useEffect(() => {
+    let active = true
+    setProfileAvatarUrl(null)
+
+    async function loadProfileAvatar() {
+      console.log('Viewing player:', profilePlayer)
+console.log('Avatar path:', profilePlayer?.avatar_path)
+      const { data, error } = await supabase
+        .storage
+        .from('Avatars')
+        .createSignedUrl(profilePlayer.avatar_path, 3600)
+
+      if (error) {
+        console.error('Could not load player avatar:', error.message)
+      } else if (active) {
+        setProfileAvatarUrl(data.signedUrl)
+      }
+    }
+
+    if (profilePlayer?.avatar_path) loadProfileAvatar()
+
+    return () => {
+      active = false
+    }
+  }, [profilePlayer])
 
   // Automatically scroll move history
   useEffect(() => {
@@ -561,11 +717,66 @@ if (showPlayers) {
       <header>
         <b>HUSTLE<span>CHESS</span></b>
 
-        <button onClick={() => setShowPlayers(false)}>
+        <button onClick={() => {
+          setProfilePlayer(null)
+          setShowPlayers(false)
+        }}>
           ← Back to Chess
         </button>
       </header>
 
+      {profilePlayer ? (
+      <section className="players-panel public-profile">
+        <button className="public-profile-back" onClick={() => setProfilePlayer(null)}>
+          ← Back to search
+        </button>
+
+        <div className="profile-banner">
+          <span className="banner-label">HUSTLE CHESS</span>
+          <span className="banner-piece">♛</span>
+        </div>
+
+        <div className="profile-identity">
+          <div className="profile-avatar">
+            {profileAvatarUrl ? (
+              <img src={profileAvatarUrl} alt={`${profilePlayer.username}'s avatar`} />
+            ) : (
+              <span>♟</span>
+            )}
+          </div>
+
+          <h2>{profilePlayer.username}</h2>
+          <span className="player-badge">♟ MEMBER</span>
+        </div>
+
+        <div className="profile-info-card">
+          <small>NATIONALITY</small>
+          <strong>
+            {profilePlayer.country_code && (
+              <img
+                className="public-profile-flag"
+                src={`https://flagcdn.com/w40/${profilePlayer.country_code.toLowerCase()}.png`}
+                alt=""
+              />
+            )}
+            {profilePlayer.nationality || 'Not set'}
+          </strong>
+        </div>
+
+        <button
+          className="challenge-accept"
+          onClick={() => {
+            setSelectedPlayer(profilePlayer)
+            setSelectedPlayerAvatarUrl(profileAvatarUrl)
+            setPopup('invite')
+            setProfilePlayer(null)
+            setShowPlayers(false)
+          }}
+        >
+          Challenge
+        </button>
+      </section>
+      ) : (
       <section className="players-panel">
         <h2>Find Players</h2>
         <p>Search the Hustle Chess community by username.</p>
@@ -590,24 +801,28 @@ if (showPlayers) {
         )}
 
         {playerResults.map(player => (
-          <div className="player-result" key={player.id}>
+          <div
+            className="player-result"
+            key={player.id}
+            role="button"
+            tabIndex={0}
+            onClick={() => setProfilePlayer(player)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                setProfilePlayer(player)
+              }
+            }}
+          >
             <div>
               <strong>{player.username}</strong>
               <small>{player.nationality || 'Nationality not set'}</small>
             </div>
-
-          <button
-  onClick={() => {
-    setSelectedPlayer(player)
-    setPopup('invite')
-    setShowPlayers(false)
-  }}
->
-  Challenge
-</button>
+            <span aria-hidden="true">›</span>
           </div>
         ))}
       </section>
+      )}
     </main>
   )
 }
@@ -932,28 +1147,87 @@ if (showPlayers) {
     title="INCOMING CHALLENGE"
     onClose={() => respondToInvite('declined')}
   >
-    <div className="profile-editor">
-      <h3>{incomingInvite.sender?.username || 'A player'} challenged you!</h3>
+   <div className="challenge-card">
+  <div className="challenge-card-top">
+    <span className="challenge-live-dot"></span>
+    <span>NEW CHALLENGE</span>
+  </div>
+
+  <div className="challenger-avatar">
+    {(incomingInvite.sender?.username || '?')[0].toUpperCase()}
+  </div>
+
+  <h2>{incomingInvite.sender?.username || 'Unknown Player'}</h2>
+
+  <p className="challenge-subtitle">
+    has challenged you to a game.
+  </p>
+
+  <div className="challenge-format">
+    <span>GAME FORMAT</span>
+    <strong>
+      {incomingInvite.time_control?.label || '10 min'}
+    </strong>
+    <small>
+      {incomingInvite.time_control?.base <= 60
+        ? 'BULLET'
+        : incomingInvite.time_control?.base <= 300
+          ? 'BLITZ'
+          : 'RAPID'}
+    </small>
+  </div>
+
+  <div className="challenge-actions">
+    <button
+      className="challenge-accept"
+      onClick={() => respondToInvite('accepted')}
+    >
+      ✓ Accept Challenge
+    </button>
+
+    <button
+      className="challenge-decline"
+      onClick={() => respondToInvite('declined')}
+    >
+      Decline
+    </button>
+  </div>
+    <div className="challenge-format">
+    <span>PLAYER COLOUR PREFERENCE</span>
+    <strong>
+      {incomingInvite.preferred_color === 'white'
+        ? '♔ White'
+        : incomingInvite.preferred_color === 'black'
+          ? '♚ Black'
+          : '🎲 Random'}
+    </strong>
+    <small>Sender's preferred side</small>
+  </div>
+</div>
+  </Modal>
+)}
+{/* CHALLENGE RESPONSE FEEDBACK */}
+{inviteFeedback && (
+  <div className={`invite-feedback ${inviteFeedback.status}`}>
+    <div className="feedback-icon">
+      {inviteFeedback.status === 'accepted' ? '✓' : '✕'}
+    </div>
+
+    <div>
+      <strong>
+        {inviteFeedback.status === 'accepted'
+          ? 'Challenge Accepted!'
+          : 'Challenge Declined'}
+      </strong>
 
       <p>
-        Game format: {incomingInvite.time_control?.label || '10 min'}
+        {inviteFeedback.username}
+        {inviteFeedback.status === 'accepted'
+          ? ' accepted your challenge.'
+          : ' declined your challenge.'}
       </p>
-
-      <button
-        className="edit-profile-button"
-        onClick={() => respondToInvite('accepted')}
-      >
-        Accept Challenge
-      </button>
-
-      <button
-        className="cancel-challenge-button"
-        onClick={() => respondToInvite('declined')}
-      >
-        Decline
-      </button>
     </div>
-  </Modal>
+  </div>
 )}
 {/* SEND CHALLENGE MODAL */}
 {popup === 'invite' && selectedPlayer && (
@@ -961,54 +1235,95 @@ if (showPlayers) {
     title="CHALLENGE PLAYER"
     onClose={() => setPopup(null)}
   >
-    <div className="profile-editor">
-      <h3>{selectedPlayer.username}</h3>
+    <div className="challenge-card">
+      <div className="challenge-card-top">
+        <span className="challenge-live-dot"></span>
+        <span>NEW MATCHUP</span>
+      </div>
 
-  <p>Choose your game format</p>
+      <div className="challenger-avatar">
+  {selectedPlayerAvatarUrl ? (
+    <img
+      src={selectedPlayerAvatarUrl}
+      alt={`${selectedPlayer.username}'s avatar`}
+    />
+  ) : (
+    (selectedPlayer.username || '?')[0].toUpperCase()
+  )}
+</div>
 
-  <div className="time-category">
-    <h4>⚡ Bullet</h4>
-    <button
-      className={selectedTimeControl === TIME_CONTROLS[0] ? 'time-option active' : 'time-option'}
-      onClick={() => setSelectedTimeControl(TIME_CONTROLS[0])}
-    >
-      1+0
-    </button>
-  </div>
+      <h2>{selectedPlayer.username}</h2>
 
-  <div className="time-category">
-    <h4>♟ Blitz</h4>
-    {[1, 2].map(index => (
+      <p className="challenge-subtitle">
+        Choose your battlefield.
+      </p>
+
+      <div className="time-category">
+        <h4>⚡ BULLET</h4>
+        <button
+          className={selectedTimeControl === TIME_CONTROLS[0] ? 'time-option active' : 'time-option'}
+          onClick={() => setSelectedTimeControl(TIME_CONTROLS[0])}
+        >
+          1+0
+        </button>
+      </div>
+
+      <div className="time-category">
+        <h4>♟ BLITZ</h4>
+        {[1, 2].map(index => (
+          <button
+            key={index}
+            className={selectedTimeControl === TIME_CONTROLS[index] ? 'time-option active' : 'time-option'}
+            onClick={() => setSelectedTimeControl(TIME_CONTROLS[index])}
+          >
+            {TIME_CONTROLS[index].label}
+          </button>
+        ))}
+      </div>
+
+      <div className="time-category">
+        <h4>🏆 RAPID</h4>
+        <button
+          className={selectedTimeControl === TIME_CONTROLS[3] ? 'time-option active' : 'time-option'}
+          onClick={() => setSelectedTimeControl(TIME_CONTROLS[3])}
+        >
+          10+0
+        </button>
+      </div>
+
+      <div className="time-category">
+        <h4>♔ CHOOSE YOUR COLOUR</h4>
+
+        <div className="color-options">
+          {[
+            { value: 'white', label: '♔ White' },
+            { value: 'black', label: '♚ Black' },
+            { value: 'random', label: '🎲 Random' },
+          ].map(option => (
+            <button
+              key={option.value}
+              className={
+                preferredColor === option.value
+                  ? 'time-option active'
+                  : 'time-option'
+              }
+              onClick={() => setPreferredColor(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </div>
       <button
-        key={index}
-        className={selectedTimeControl === TIME_CONTROLS[index] ? 'time-option active' : 'time-option'}
-        onClick={() => setSelectedTimeControl(TIME_CONTROLS[index])}
-      >
-        {TIME_CONTROLS[index].label}
-      </button>
-    ))}
-  </div>
-
-  <div className="time-category">
-    <h4>🏆 Rapid</h4>
-    <button
-      className={selectedTimeControl === TIME_CONTROLS[3] ? 'time-option active' : 'time-option'}
-      onClick={() => setSelectedTimeControl(TIME_CONTROLS[3])}
-    >
-      10+0
-    </button>
-  </div>
-
-      <button
-        className="edit-profile-button"
+        className="challenge-accept"
         onClick={sendInvite}
         disabled={sendingInvite}
       >
-        {sendingInvite ? 'Sending...' : 'Send Invitation'}
+        {sendingInvite ? 'Sending Challenge...' : 'Send Challenge'}
       </button>
 
       <button
-        className="cancel-challenge-button"
+        className="challenge-decline"
         onClick={() => setPopup(null)}
         disabled={sendingInvite}
       >

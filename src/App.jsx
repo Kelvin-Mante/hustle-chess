@@ -221,9 +221,11 @@ const [editCountry, setEditCountry] = useState('')
   setPopup('invite-sent')
 }
 function startOnlineGame(gameSession) {
+  console.log('START ONLINE GAME CALLED')
   const color = gameSession.white_player === session.user.id ? 'w' : 'b'
 
   gameSaved.current = false
+  console.log('STARTING ONLINE GAME:', gameSession)
   setOnlineGameId(gameSession.id)
   setOnlineColor(color)
   setPlayerColor(color)

@@ -8,6 +8,7 @@ import Finisher from './components/Finisher'
 import SignUp from './components/auth/SignUp'
 import Login from './components/auth/Login'
 import { supabase } from './supabaseClient'
+import { Chess } from 'chess.js'
 import countries from 'i18n-iso-countries'
 import enLocale from 'i18n-iso-countries/langs/en.json'
 countries.registerLocale(enLocale)
@@ -15,6 +16,25 @@ countries.registerLocale(enLocale)
 const countryList = Object.entries(countries.getNames('en'))
   .map(([code, name]) => ({ code, name }))
   .sort((a, b) => a.name.localeCompare(b.name))
+const avatarStyle = {
+  width: 72,
+  height: 72,
+  margin: '0 auto 12px',
+  padding: 0,
+  borderRadius: '50%',
+  overflow: 'hidden',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  flexShrink: 0,
+}
+const avatarImageStyle = {
+  width: '100%',
+  height: '100%',
+  objectFit: 'cover',
+  display: 'block',
+}
+
 async function compressImage(file) {
   const image = await createImageBitmap(file)
 
@@ -88,7 +108,6 @@ export default function App() {
   // Interface
 const [view, setView] = useState(null)
 const [showPlayers, setShowPlayers] = useState(false)
-console.log('Show Players:', showPlayers)
 const [playerSearch, setPlayerSearch] = useState('')
 const [playerResults, setPlayerResults] = useState([])
 const [searchingPlayers, setSearchingPlayers] = useState(false)
@@ -201,6 +220,25 @@ const [editCountry, setEditCountry] = useState('')
 
   setPopup('invite-sent')
 }
+function startOnlineGame(gameSession) {
+  const color = gameSession.white_player === session.user.id ? 'w' : 'b'
+
+  gameSaved.current = false
+  setOnlineGameId(gameSession.id)
+  setOnlineColor(color)
+  setPlayerColor(color)
+  setFlipped(color === 'b')
+  setView(null)
+  setPopup(null)
+  setFinisher(false)
+  setShowPlayers(false)
+
+  game.newGame(gameSession.time_control)
+  game.syncPosition(
+    gameSession.fen === 'start' ? new Chess().fen() : gameSession.fen,
+    gameSession.moves || []
+  )
+}
 async function respondToInvite(response) {
   if (!incomingInvite) return
 
@@ -229,24 +267,10 @@ async function respondToInvite(response) {
       return
     }
 
-  const receiverColor = data.sender_color === 'w' ? 'b' : 'w'
-
-setOnlineGameId(gameSession.id)
-setOnlineColor(receiverColor)
-setPlayerColor(receiverColor)
-
-    game.newGame(gameSession.time_control)
-    game.syncPosition(
-      gameSession.fen === 'start'
-        ? new Chess().fen()
-        : gameSession.fen,
-      gameSession.moves || []
-    )
+    startOnlineGame(gameSession)
   }
 
   setIncomingInvite(null)
-
-  console.log('Invitation response:', data)
 }
 async function searchPlayers() {
   const query = playerSearch.trim()
@@ -265,7 +289,6 @@ async function searchPlayers() {
     .ilike('username', `%${query}%`)
     .neq('id', session.user.id)
     .limit(10)
-console.log('Player search results:', { data, error })
   if (id !== searchId.current) return
 
   if (error) {
@@ -331,7 +354,7 @@ useEffect(() => {
   async function loadIncomingInvite() {
     const { data, error } = await supabase
       .from('game_invites')
-      .select('id, sender_id, time_control, created_at')
+      .select('id, sender_id, time_control, preferred_color, created_at')
       .eq('receiver_id', session.user.id)
       .eq('status', 'pending')
       .order('created_at', { ascending: false })
@@ -411,21 +434,7 @@ if (invite.status === 'accepted' && invite.game_id) {
     return
   }
 
-  const senderColor =
-    gameSession.white_player === session.user.id ? 'w' : 'b'
-
-  setOnlineGameId(gameSession.id)
-  setOnlineColor(senderColor)
-  setPlayerColor(senderColor)
-
-  game.newGame(gameSession.time_control)
-
-  game.syncPosition(
-    gameSession.fen === 'start'
-      ? new Chess().fen()
-      : gameSession.fen,
-    gameSession.moves || []
-  )
+  startOnlineGame(gameSession)
 }
         const { data: player } = await supabase
           .from('profiles')
@@ -567,8 +576,6 @@ useEffect(() => {
     setProfileAvatarUrl(null)
 
     async function loadProfileAvatar() {
-      console.log('Viewing player:', profilePlayer)
-console.log('Avatar path:', profilePlayer?.avatar_path)
       const { data, error } = await supabase
         .storage
         .from('Avatars')
@@ -662,6 +669,12 @@ async function saveProfile() {
   // Restart game
   function restart(next) {
     gameSaved.current = false
+
+    // leave any online game so new moves stay local
+    setOnlineGameId(null)
+    setOnlineColor(null)
+    setPlayerColor('w')
+    setFlipped(false)
 
     game.newGame(next)
 
@@ -1147,63 +1160,54 @@ if (showPlayers) {
     title="INCOMING CHALLENGE"
     onClose={() => respondToInvite('declined')}
   >
-   <div className="challenge-card">
-  <div className="challenge-card-top">
-    <span className="challenge-live-dot"></span>
-    <span>NEW CHALLENGE</span>
-  </div>
+    <div className="challenge-card">
+      <div className="challenger-avatar" style={avatarStyle}>
+        {(incomingInvite.sender?.username || '?')[0].toUpperCase()}
+      </div>
 
-  <div className="challenger-avatar">
-    {(incomingInvite.sender?.username || '?')[0].toUpperCase()}
-  </div>
+      <h2>{incomingInvite.sender?.username || 'Unknown Player'}</h2>
 
-  <h2>{incomingInvite.sender?.username || 'Unknown Player'}</h2>
+      <p className="challenge-subtitle">wants to play you.</p>
 
-  <p className="challenge-subtitle">
-    has challenged you to a game.
-  </p>
+      <div className="challenge-format">
+        <span>Time control</span>
+        <strong>{incomingInvite.time_control?.label || '10 min'}</strong>
+        <small>
+          {incomingInvite.time_control?.base <= 60
+            ? 'Bullet'
+            : incomingInvite.time_control?.base <= 300
+              ? 'Blitz'
+              : 'Rapid'}
+        </small>
+      </div>
 
-  <div className="challenge-format">
-    <span>GAME FORMAT</span>
-    <strong>
-      {incomingInvite.time_control?.label || '10 min'}
-    </strong>
-    <small>
-      {incomingInvite.time_control?.base <= 60
-        ? 'BULLET'
-        : incomingInvite.time_control?.base <= 300
-          ? 'BLITZ'
-          : 'RAPID'}
-    </small>
-  </div>
+      <div className="challenge-format">
+        <span>They asked to play</span>
+        <strong>
+          {incomingInvite.preferred_color === 'white'
+            ? '♔ White'
+            : incomingInvite.preferred_color === 'black'
+              ? '♚ Black'
+              : 'Random colour'}
+        </strong>
+      </div>
 
-  <div className="challenge-actions">
-    <button
-      className="challenge-accept"
-      onClick={() => respondToInvite('accepted')}
-    >
-      ✓ Accept Challenge
-    </button>
+      <div className="challenge-actions">
+        <button
+          className="challenge-accept"
+          onClick={() => respondToInvite('accepted')}
+        >
+          Accept
+        </button>
 
-    <button
-      className="challenge-decline"
-      onClick={() => respondToInvite('declined')}
-    >
-      Decline
-    </button>
-  </div>
-    <div className="challenge-format">
-    <span>PLAYER COLOUR PREFERENCE</span>
-    <strong>
-      {incomingInvite.preferred_color === 'white'
-        ? '♔ White'
-        : incomingInvite.preferred_color === 'black'
-          ? '♚ Black'
-          : '🎲 Random'}
-    </strong>
-    <small>Sender's preferred side</small>
-  </div>
-</div>
+        <button
+          className="challenge-decline"
+          onClick={() => respondToInvite('declined')}
+        >
+          Decline
+        </button>
+      </div>
+    </div>
   </Modal>
 )}
 {/* CHALLENGE RESPONSE FEEDBACK */}
@@ -1236,30 +1240,26 @@ if (showPlayers) {
     onClose={() => setPopup(null)}
   >
     <div className="challenge-card">
-      <div className="challenge-card-top">
-        <span className="challenge-live-dot"></span>
-        <span>NEW MATCHUP</span>
+      <div className="challenger-avatar" style={avatarStyle}>
+        {selectedPlayerAvatarUrl ? (
+          <img
+            src={selectedPlayerAvatarUrl}
+            alt={`${selectedPlayer.username}'s avatar`}
+            style={avatarImageStyle}
+          />
+        ) : (
+          (selectedPlayer.username || '?')[0].toUpperCase()
+        )}
       </div>
-
-      <div className="challenger-avatar">
-  {selectedPlayerAvatarUrl ? (
-    <img
-      src={selectedPlayerAvatarUrl}
-      alt={`${selectedPlayer.username}'s avatar`}
-    />
-  ) : (
-    (selectedPlayer.username || '?')[0].toUpperCase()
-  )}
-</div>
 
       <h2>{selectedPlayer.username}</h2>
 
       <p className="challenge-subtitle">
-        Choose your battlefield.
+        Pick a time control and colour.
       </p>
 
       <div className="time-category">
-        <h4>⚡ BULLET</h4>
+        <h4>Bullet</h4>
         <button
           className={selectedTimeControl === TIME_CONTROLS[0] ? 'time-option active' : 'time-option'}
           onClick={() => setSelectedTimeControl(TIME_CONTROLS[0])}
@@ -1269,7 +1269,7 @@ if (showPlayers) {
       </div>
 
       <div className="time-category">
-        <h4>♟ BLITZ</h4>
+        <h4>Blitz</h4>
         {[1, 2].map(index => (
           <button
             key={index}
@@ -1282,7 +1282,7 @@ if (showPlayers) {
       </div>
 
       <div className="time-category">
-        <h4>🏆 RAPID</h4>
+        <h4>Rapid</h4>
         <button
           className={selectedTimeControl === TIME_CONTROLS[3] ? 'time-option active' : 'time-option'}
           onClick={() => setSelectedTimeControl(TIME_CONTROLS[3])}
@@ -1292,13 +1292,13 @@ if (showPlayers) {
       </div>
 
       <div className="time-category">
-        <h4>♔ CHOOSE YOUR COLOUR</h4>
+        <h4>Your colour</h4>
 
         <div className="color-options">
           {[
             { value: 'white', label: '♔ White' },
             { value: 'black', label: '♚ Black' },
-            { value: 'random', label: '🎲 Random' },
+            { value: 'random', label: 'Random' },
           ].map(option => (
             <button
               key={option.value}
@@ -1319,7 +1319,7 @@ if (showPlayers) {
         onClick={sendInvite}
         disabled={sendingInvite}
       >
-        {sendingInvite ? 'Sending Challenge...' : 'Send Challenge'}
+        {sendingInvite ? 'Sending...' : 'Send challenge'}
       </button>
 
       <button
